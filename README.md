@@ -61,6 +61,3 @@ npm start
 - backend/ - FastAPI gateway and provider routing
 - frontend/ - React TypeScript chat interface
 
-## 👨‍💻 Author
-
-Divin Somanna
