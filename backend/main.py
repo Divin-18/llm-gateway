@@ -1,4 +1,5 @@
 import os
+from contextvars import ContextVar
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 import httpx
@@ -135,20 +136,43 @@ class FallbackRouter:
             span.set_attribute("all_providers_failed", True)
             raise HTTPException(status_code=502, detail="All providers failed")
 
+served_model = ContextVar("served_model", default=None)
+
+
 class GroqProvider(LLMProvider):
     name = "groq"
     model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
 
     async def chat(self, message: str) -> str:
         async with httpx.AsyncClient(timeout=30) as client:
-            result = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-                json={"model": self.model, "max_tokens": 512,
-                      "messages": [{"role": "user", "content": message}]},
-            )
-            result.raise_for_status()
-            return result.json()["choices"][0]["message"]["content"]
+            models = dict.fromkeys([self.model, "llama-3.3-70b-versatile",
+                                    "openai/gpt-oss-20b", "openai/gpt-oss-120b"])
+            for model in models:
+                result = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+                    json={"model": model, "max_completion_tokens": 512,
+                          "messages": [{"role": "user", "content": message}]},
+                )
+                if result.is_error:
+                    try:
+                        code = str(result.json()["error"]["code"])
+                    except (ValueError, KeyError, TypeError):
+                        code = "unknown"
+                    safe_code = code if code.replace("_", "").isalnum() and len(code) < 50 else "unknown"
+                    print(f"Groq model={model} status={result.status_code} code={safe_code}", flush=True)
+                    if result.status_code == 404 or code in {
+                        "model_not_found", "model_decommissioned", "model_permission_blocked"
+                    }:
+                        continue
+                result.raise_for_status()
+                reply = result.json()["choices"][0]["message"]["content"]
+                if not reply:
+                    raise ValueError("Groq returned an empty response")
+                served_model.set(model)
+                print(f"Groq served model={model}", flush=True)
+                return reply
+            raise RuntimeError("No configured Groq model available")
 
 
 router = FallbackRouter(
@@ -195,7 +219,7 @@ async def chat(request: Request, body: ChatRequest):
             span.set_attribute("duration_seconds", duration)
             
             return {"response": response, "provider_used": used_provider,
-                    "model": GroqProvider.model if used_provider == "groq" else "llama3.2"}
+                    "model": served_model.get() if used_provider == "groq" else "llama3.2"}
             
         except HTTPException as e:
             error_counter.add(1, {"reason": "http_exception", "status": e.status_code})
