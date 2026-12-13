@@ -1,5 +1,6 @@
+import os
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import httpx
 import redis.asyncio as redis
 from abc import ABC, abstractmethod
@@ -27,7 +28,9 @@ reader = PrometheusMetricReader()
 metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
 meter = metrics.get_meter(__name__)
 # Start Prometheus endpoint on port 9090
-start_http_server(9090)
+HOSTED = os.getenv("RENDER") == "true"
+if not HOSTED:
+    start_http_server(9090)
 
 # Create custom metrics
 request_counter = meter.create_counter(
@@ -53,18 +56,21 @@ FastAPIInstrumentor.instrument_app(app)  # Auto-instrument FastAPI
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["http://localhost:3000", "https://llm-gateway-blue.vercel.app"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Redis & Rate Limit Config (same as before)
-redis_client = redis.Redis(host='localhost', port=6379, decode_responses=True)
+redis_client = redis.from_url(
+    os.environ["REDIS_URL"] if HOSTED else os.getenv("REDIS_URL", "redis://localhost:6379"),
+    decode_responses=True, socket_connect_timeout=5, socket_timeout=5
+)
 RATE_LIMIT_MAX = 5
 RATE_LIMIT_WINDOW = 60
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=4000)
 
 # --- PROVIDERS (Same as Phase 3) ---
 class LLMProvider(ABC):
@@ -127,9 +133,35 @@ class FallbackRouter:
                         continue
             
             span.set_attribute("all_providers_failed", True)
-            raise HTTPException(status_code=502, detail=f"All providers failed: {str(last_error)}")
+            raise HTTPException(status_code=502, detail="All providers failed")
 
-router = FallbackRouter([MockOpenAIProvider(), OllamaProvider()])
+class GroqProvider(LLMProvider):
+    name = "groq"
+    model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+
+    async def chat(self, message: str) -> str:
+        async with httpx.AsyncClient(timeout=30) as client:
+            result = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+                json={"model": self.model, "max_tokens": 512,
+                      "messages": [{"role": "user", "content": message}]},
+            )
+            result.raise_for_status()
+            return result.json()["choices"][0]["message"]["content"]
+
+
+if HOSTED and not os.getenv("GROQ_API_KEY"):
+    raise RuntimeError("Set GROQ_API_KEY in Render")
+router = FallbackRouter(
+    [GroqProvider()] if HOSTED else [MockOpenAIProvider(), OllamaProvider()]
+)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 
 # --- INSTRUMENTED ENDPOINT ---
 @app.post("/chat")
@@ -144,8 +176,8 @@ async def chat(request: Request, body: ChatRequest):
         client_ip = request.client.host
         rate_key = f"ratelimit:{client_ip}"
         async with redis_client.pipeline() as pipe:
-            await pipe.incr(rate_key)
-            await pipe.expire(rate_key, RATE_LIMIT_WINDOW)
+            pipe.incr(rate_key)
+            pipe.expire(rate_key, RATE_LIMIT_WINDOW, nx=True)
             results = await pipe.execute()
         
         if results[0] > RATE_LIMIT_MAX:
@@ -162,7 +194,8 @@ async def chat(request: Request, body: ChatRequest):
             span.set_attribute("used_provider", used_provider)
             span.set_attribute("duration_seconds", duration)
             
-            return {"response": response, "provider_used": used_provider}
+            return {"response": response, "provider_used": used_provider,
+                    "model": GroqProvider.model if used_provider == "groq" else "llama3.2"}
             
         except HTTPException as e:
             error_counter.add(1, {"reason": "http_exception", "status": e.status_code})
