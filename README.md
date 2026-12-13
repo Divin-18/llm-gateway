@@ -1,5 +1,7 @@
 ﻿# 🚀 LLM Gateway with Fallback Routing
 
+**[Try the live demo](https://llm-gateway-blue.vercel.app/)**
+
 AI infrastructure gateway featuring rate limiting, automatic provider failover, and observability.
 
 ## ✨ Features
