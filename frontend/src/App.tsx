@@ -168,7 +168,7 @@ function App() {
       {/* Header */}
       <header className="bg-white shadow-sm p-4 flex justify-between items-center">
         <h1 className="text-xl font-bold text-indigo-600">
-          LLM Gateway
+          LLM Gateway with Fallback Routing
         </h1>
 
         {rateLimitInfo && (
