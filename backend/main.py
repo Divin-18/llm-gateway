@@ -141,17 +141,18 @@ served_model = ContextVar("served_model", default=None)
 
 class GroqProvider(LLMProvider):
     name = "groq"
-    model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
     async def chat(self, message: str) -> str:
         async with httpx.AsyncClient(timeout=30) as client:
-            models = dict.fromkeys([self.model, "llama-3.3-70b-versatile",
+            models = dict.fromkeys([self.model,
                                     "openai/gpt-oss-20b", "openai/gpt-oss-120b"])
             for model in models:
                 result = await client.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-                    json={"model": model, "max_completion_tokens": 512,
+                    json={"model": model, "max_completion_tokens": 2048,
+                          **({"reasoning_effort": "low"} if model.startswith("openai/gpt-oss-") else {}),
                           "messages": [{"role": "user", "content": message}]},
                 )
                 if result.is_error:
@@ -166,9 +167,12 @@ class GroqProvider(LLMProvider):
                     }:
                         continue
                 result.raise_for_status()
-                reply = result.json()["choices"][0]["message"]["content"]
-                if not reply:
-                    raise ValueError("Groq returned an empty response")
+                choices = result.json().get("choices") or []
+                choice = choices[0] if choices else {}
+                reply = (choice.get("message") or {}).get("content")
+                if not isinstance(reply, str) or not reply.strip() or choice.get("finish_reason") == "length":
+                    print(f"Groq empty or truncated reply from {model}", flush=True)
+                    continue
                 served_model.set(model)
                 print(f"Groq served model={model}", flush=True)
                 return reply
