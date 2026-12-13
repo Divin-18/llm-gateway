@@ -20,8 +20,9 @@ interface RateLimitInfo {
   resetAt: Date;
 }
 
-const API_URL = "http://localhost:8000/chat";
-const RATE_LIMIT_URL = "http://localhost:8000/rate-limit-status";
+const API_BASE = (process.env.REACT_APP_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+const API_URL = API_BASE + "/chat";
+const RATE_LIMIT_URL = API_BASE + "/rate-limit-status";
 
 const RATE_LIMIT_MAX = 5;
 
@@ -127,7 +128,7 @@ function App() {
         role: "assistant",
         content: res.data.response,
         provider,
-        model: PROVIDER_MODELS[provider] || "Unknown",
+        model: res.data.model || PROVIDER_MODELS[provider] || "Unknown",
         fallback: provider === "ollama",
         failedProvider:
           provider === "ollama" ? "openai-mock" : undefined,
