@@ -151,8 +151,6 @@ class GroqProvider(LLMProvider):
             return result.json()["choices"][0]["message"]["content"]
 
 
-if HOSTED and not os.getenv("GROQ_API_KEY"):
-    raise RuntimeError("Set GROQ_API_KEY in Render")
 router = FallbackRouter(
     [GroqProvider()] if HOSTED else [MockOpenAIProvider(), OllamaProvider()]
 )
@@ -160,12 +158,14 @@ router = FallbackRouter(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "chat_configured": not HOSTED or bool(os.getenv("GROQ_API_KEY"))}
 
 
 # --- INSTRUMENTED ENDPOINT ---
 @app.post("/chat")
 async def chat(request: Request, body: ChatRequest):
+    if HOSTED and not os.getenv("GROQ_API_KEY"):
+        raise HTTPException(status_code=503, detail="Chat provider is not configured yet")
     start_time = time.time()
     request_counter.add(1, {"endpoint": "/chat"})
     
